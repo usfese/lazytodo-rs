@@ -54,7 +54,8 @@ lazytodo -f todo.txt tui        # Use specific file
 | `k` / `↑` | Move up |
 | `g` | Go to top |
 | `G` | Go to bottom |
-| `TAB` | Cycle panels (Tasks → Priorities → Projects → Contexts) |
+| `Tab` / `l` | Next panel (Tasks → Priorities → Projects → Contexts) |
+| `Shift+Tab` / `h` | Previous panel |
 | `ESC` | Return to tasks / clear search and filters |
 | `q` | Quit |
 
@@ -70,6 +71,8 @@ lazytodo -f todo.txt tui        # Use specific file
 | `p` | Paste task |
 | `r`, then `a-z` | Set priority (letter mode); `Esc` cancels |
 | `r`, then `0-9` | Set priority (number mode); `Esc` cancels |
+
+While adding or editing a task, type `+` or `@` after a space to suggest existing projects or contexts. Use `↑` / `↓` or `Tab` / `Shift+Tab` to choose, `Enter` to insert, and `Esc` to dismiss suggestions.
 
 #### View
 | Key | Action |

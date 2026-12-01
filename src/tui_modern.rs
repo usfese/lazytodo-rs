@@ -48,7 +48,14 @@ impl Sort { fn name(self)-> &'static str { match self { Self::Priority=>"priorit
 enum Filter { Priority(String), Project(String), Context(String) }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InputMode { New, Edit, Search, Due, Command }
-struct Input { mode: InputMode, value: String, cursor: usize, search_before: Option<(String, usize)> }
+struct Input {
+    mode: InputMode,
+    value: String,
+    cursor: usize,
+    search_before: Option<(String, usize)>,
+    completion_index: usize,
+    completion_dismissed: bool,
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen { Main, Help, Settings, Themes, Confirm, Mismatch }
 struct App<'a> {
@@ -91,7 +98,29 @@ impl<'a> App<'a> {
     fn open(&mut self, mode: InputMode, value: String) {
         let cursor = value.len();
         let search_before = (mode == InputMode::Search).then(|| (self.search.clone(), self.selected));
-        self.input = Some(Input { mode, value, cursor, search_before });
+        self.input = Some(Input { mode, value, cursor, search_before, completion_index: 0, completion_dismissed: mode == InputMode::Edit });
+    }
+    fn completions(&self, input: &Input) -> Option<(usize, usize, Vec<String>)> {
+        if input.completion_dismissed || !matches!(input.mode, InputMode::New | InputMode::Edit) {
+            return None;
+        }
+        let before = &input.value[..input.cursor];
+        let start = before.char_indices().rev().find(|(_, c)| c.is_whitespace())
+            .map_or(0, |(index, c)| index + c.len_utf8());
+        let token = &before[start..];
+        let panel = match token.chars().next()? {
+            '+' => Panel::Projects,
+            '@' => Panel::Contexts,
+            _ => return None,
+        };
+        let prefix = token[1..].to_lowercase();
+        let tags: Vec<_> = self.tags(panel).into_iter()
+            .filter(|tag| tag.to_lowercase().starts_with(&prefix))
+            .collect();
+        if tags.is_empty() { return None; }
+        let end = input.cursor + input.value[input.cursor..].find(char::is_whitespace)
+            .unwrap_or(input.value.len() - input.cursor);
+        Some((start, end, tags))
     }
     fn cursor_index(&self) -> usize { match self.panel { Panel::Tasks=>self.selected,Panel::Priorities=>self.cursors[0],Panel::Projects=>self.cursors[1],Panel::Contexts=>self.cursors[2] } }
     fn set_cursor(&mut self, index: usize) { match self.panel { Panel::Tasks=>self.selected=index,Panel::Priorities=>self.cursors[0]=index,Panel::Projects=>self.cursors[1]=index,Panel::Contexts=>self.cursors[2]=index } }
@@ -159,6 +188,39 @@ impl<'a> App<'a> {
     }
     fn handle_input(&mut self, key: KeyEvent) -> Result<()> {
         let mut input=self.input.take().unwrap();
+        if let Some((start, end, tags)) = self.completions(&input) {
+            match key.code {
+                KeyCode::Down | KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                    input.completion_index = (input.completion_index + 1) % tags.len();
+                    self.input = Some(input);
+                    return Ok(());
+                }
+                KeyCode::Up | KeyCode::BackTab | KeyCode::Tab => {
+                    input.completion_index = (input.completion_index + tags.len() - 1) % tags.len();
+                    self.input = Some(input);
+                    return Ok(());
+                }
+                KeyCode::Enter => {
+                    let prefix = &input.value[start..start + 1];
+                    let replacement = format!("{prefix}{}", tags[input.completion_index.min(tags.len() - 1)]);
+                    input.value.replace_range(start..end, &replacement);
+                    input.cursor = start + replacement.len();
+                    input.completion_dismissed = true;
+                    self.input = Some(input);
+                    return Ok(());
+                }
+                KeyCode::Esc => {
+                    input.completion_dismissed = true;
+                    self.input = Some(input);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        if matches!(key.code, KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete | KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End) {
+            input.completion_index = 0;
+            input.completion_dismissed = false;
+        }
         let old_value = if input.mode==InputMode::Search {Some(input.value.clone())} else {None};
         match key.code {
             KeyCode::Enter=>{
@@ -222,7 +284,15 @@ impl<'a> App<'a> {
             KeyCode::Char('q') if key.modifiers.is_empty()=>self.quit=true,
             KeyCode::Char(':')=>self.open(InputMode::Command,String::new()),
             KeyCode::Esc=>{if self.panel!=Panel::Tasks {self.panel=Panel::Tasks;self.cursors[0]=0;} else if self.filter.is_some() || !self.search.is_empty() {self.filter=None;self.search.clear();self.pending_search=None;self.selected=0;}},
-            KeyCode::Tab=>{self.panel=match self.panel {Panel::Tasks=>Panel::Priorities,Panel::Priorities=>Panel::Projects,Panel::Projects=>Panel::Contexts,Panel::Contexts=>Panel::Tasks};self.cursors[0]=0;},
+            KeyCode::BackTab | KeyCode::Tab if key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.panel=match self.panel {Panel::Tasks=>Panel::Contexts,Panel::Priorities=>Panel::Tasks,Panel::Projects=>Panel::Priorities,Panel::Contexts=>Panel::Projects};self.cursors[0]=0;
+            },
+            KeyCode::Tab | KeyCode::Char('l') if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                self.panel=match self.panel {Panel::Tasks=>Panel::Priorities,Panel::Priorities=>Panel::Projects,Panel::Projects=>Panel::Contexts,Panel::Contexts=>Panel::Tasks};self.cursors[0]=0;
+            },
+            KeyCode::Char('h') if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                self.panel=match self.panel {Panel::Tasks=>Panel::Contexts,Panel::Priorities=>Panel::Tasks,Panel::Projects=>Panel::Priorities,Panel::Contexts=>Panel::Projects};self.cursors[0]=0;
+            },
             KeyCode::Up|KeyCode::Char('k')=>self.set_cursor(self.cursor_index().saturating_sub(1)),
             KeyCode::Down|KeyCode::Char('j')=>self.set_cursor((self.cursor_index()+1).min(self.panel_len().saturating_sub(1))),
             KeyCode::Char('g')=>self.set_cursor(0),KeyCode::Char('G')=>self.set_cursor(self.panel_len().saturating_sub(1)),
@@ -417,6 +487,29 @@ fn draw_main(frame: &mut Frame, app: &App<'_>, c: Palette) {
             Span::styled(input.value[input.cursor..].to_string(), Style::default().fg(c.text)),
         ]);
         frame.render_widget(Paragraph::new(line).block(block("Input", true, c)), footer);
+        if let Some((start, _, tags)) = app.completions(input) {
+            let visible = tags.len().min(5).min(usize::from(footer.y.saturating_sub(area.y + 2)));
+            if visible > 0 {
+                let width = area.width.min(40);
+                let height = visible as u16 + 2;
+                let popup = Rect::new(area.x, footer.y.saturating_sub(height), width, height);
+                let title = if input.value.as_bytes()[start] == b'+' { "Projects: ↑↓ Tab Enter" } else { "Contexts: ↑↓ Tab Enter" };
+                let border = block(title, true, c);
+                let inner = border.inner(popup);
+                let selected = input.completion_index.min(tags.len() - 1);
+                let first = selected.saturating_sub(visible - 1);
+                let prefix = input.value.as_bytes()[start] as char;
+                let lines: Vec<_> = tags.iter().enumerate().skip(first).take(visible).map(|(index, tag)| {
+                    let active = index == selected;
+                    Line::styled(format!("{}{prefix}{tag}", if active { "> " } else { "  " }),
+                        Style::default().fg(if active { c.highlight } else { c.text })
+                            .add_modifier(if active { Modifier::BOLD } else { Modifier::empty() }))
+                }).collect();
+                frame.render_widget(Clear, popup);
+                frame.render_widget(border, popup);
+                frame.render_widget(Paragraph::new(lines), inner);
+            }
+        }
     }
 }
 fn draw_screen(frame: &mut Frame, app: &App<'_>, c: Palette) {
@@ -426,7 +519,7 @@ fn draw_screen(frame: &mut Frame, app: &App<'_>, c: Palette) {
     let heading=|s: String| Line::styled(s,Style::default().fg(c.highlight).add_modifier(Modifier::BOLD));
     match app.screen {
         Screen::Help=>{
-            for s in ["Keyboard Shortcuts","","Navigation:","  j/k, Up/Down    Move up/down in list","  TAB             Cycle through panels","  g, G            Go to top/bottom","  q / :q          Quit","","Task Actions:","  space           Toggle task completion","  Enter, e, i     Edit task text","  r then a-z/0-9 Set priority (Esc cancels)","  n, a            Add new task","  x / y / p       Cut / Yank / Paste task","","View:","  v               Toggle completed tasks","  /               Search tasks","  s               Cycle sort mode","  u / Ctrl+R      Undo / Redo","","Commands:","  :w :write       Save file","  :wq :x          Save and quit","  :setting        Open settings","  :help           Show this help","","Press any key to close..."] {
+            for s in ["Keyboard Shortcuts","","Navigation:","  j/k, Up/Down    Move up/down in list","  Tab/l           Next panel","  Shift+Tab/h     Previous panel","  g, G            Go to top/bottom","  q / :q          Quit","","Task Actions:","  space           Toggle task completion","  Enter, e, i     Edit task text","  r then a-z/0-9 Set priority (Esc cancels)","  n, a            Add new task","  x / y / p       Cut / Yank / Paste task","","View:","  v               Toggle completed tasks","  /               Search tasks","  s               Cycle sort mode","  u / Ctrl+R      Undo / Redo","","Commands:","  :w :write       Save file","  :wq :x          Save and quit","  :setting        Open settings","  :help           Show this help","","Press any key to close..."] {
                 let style=if s=="Keyboard Shortcuts" {Style::default().fg(c.highlight).add_modifier(Modifier::BOLD)} else if matches!(s,"Navigation:"|"Task Actions:"|"View:"|"Commands:") {Style::default().fg(c.project).add_modifier(Modifier::BOLD)} else if s=="Press any key to close..." {Style::default().fg(c.muted)} else {Style::default().fg(c.text)};
                 lines.push(Line::styled(s,style));
             }
