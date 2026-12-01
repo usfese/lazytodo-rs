@@ -388,8 +388,9 @@ fn draw(frame: &mut Frame, app: &App<'_>) {
 }
 
 pub fn run(file: Option<&str>) -> Result<()> {
+    let signals = crate::terminal_signals::TerminalSignals::new()?;
     let mut app=App::new(file)?;
-    ratatui::run(|terminal| -> Result<()> {
+    let result = ratatui::run(|terminal| -> Result<()> {
         loop {
             let now=Instant::now();
             if app.pending_search.as_ref().is_some_and(|(deadline,_)| *deadline<=now) {
@@ -407,7 +408,9 @@ pub fn run(file: Option<&str>) -> Result<()> {
                     timeout=Some(timeout.map_or(remaining,|t|t.min(remaining)));
                 }
             }
-            if match timeout {Some(duration)=>event::poll(duration)?,None=>true} {
+            let ready=signals.poll(timeout)?;
+            if signals.terminated() { break; }
+            if ready {
                 let event=event::read()?;
                 if let Event::Key(key)=event {
                     let was_main=app.screen==Screen::Main;
@@ -418,5 +421,7 @@ pub fn run(file: Option<&str>) -> Result<()> {
             }
         }
         Ok(())
-    })
+    });
+    signals.exit_if_terminated();
+    result
 }

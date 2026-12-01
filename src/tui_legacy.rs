@@ -446,6 +446,7 @@ impl Drop for TerminalGuard {
 }
 
 pub fn run(file: Option<&str>) -> Result<()> {
+    let signals = crate::terminal_signals::TerminalSignals::new()?;
     let mut app = App::new(file)?;
     terminal::enable_raw_mode()?;
     let _guard = TerminalGuard;
@@ -454,10 +455,8 @@ pub fn run(file: Option<&str>) -> Result<()> {
     loop {
         terminal.draw(|frame| draw(frame, &app))?;
         let deadline = app.prompt.as_ref().and_then(|p| p.search_deadline);
-        let ready = match deadline {
-            Some(deadline) => event::poll(deadline.saturating_duration_since(Instant::now()))?,
-            None => true,
-        };
+        let ready = signals.poll(deadline.map(|d| d.saturating_duration_since(Instant::now())))?;
+        if signals.terminated() { break; }
         if ready {
             if let Event::Key(key) = event::read()? {
                 if key.kind != KeyEventKind::Release && app.key(key)? { break; }
@@ -471,6 +470,7 @@ pub fn run(file: Option<&str>) -> Result<()> {
     }
     drop(terminal);
     drop(_guard);
+    signals.exit_if_terminated();
     writeln!(io::stdout(), "✨ Done! Your tasks are saved.")?;
     Ok(())
 }

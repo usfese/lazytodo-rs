@@ -1,5 +1,6 @@
 mod cli;
 mod model;
+mod terminal_signals;
 mod tui_legacy;
 mod tui_modern;
 
