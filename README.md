@@ -55,7 +55,7 @@ lazytodo -f todo.txt tui        # Use specific file
 | `g` | Go to top |
 | `G` | Go to bottom |
 | `TAB` | Cycle panels (Tasks → Priorities → Projects → Contexts) |
-| `ESC` | Return to tasks / Clear filter |
+| `ESC` | Return to tasks / clear search and filters |
 | `q` | Quit |
 
 #### Task Actions
@@ -65,20 +65,21 @@ lazytodo -f todo.txt tui        # Use specific file
 | `Enter` / `e` / `i` | Edit task |
 | `n` / `a` | Add new task |
 | `d` | Add due date |
-| `x` | Delete task |
+| `x` | Cut task |
 | `y` | Yank (copy) task |
 | `p` | Paste task |
-| `0-9` | Set priority (number mode) |
-| `Shift+A-Z` | Set priority (letter mode) |
+| `r`, then `a-z` | Set priority (letter mode); `Esc` cancels |
+| `r`, then `0-9` | Set priority (number mode); `Esc` cancels |
 
 #### View
 | Key | Action |
 |-----|--------|
 | `v` | Toggle show completed tasks |
-| `/` | Search tasks |
+| `/` | Search tasks; `Esc` cancels while typing |
 | `s` | Cycle sort mode |
 | `o` | Toggle highlight overdue |
 | `u` | Undo last action |
+| `Ctrl+R` | Redo last undone action |
 | `?` | Show help |
 | `,` | Open settings |
 
@@ -89,7 +90,7 @@ lazytodo -f todo.txt tui        # Use specific file
 | `:w` / `:write` | Save |
 | `:wq` / `:x` | Save and quit |
 | `:help` | Show help |
-| `:set` | Open settings |
+| `:setting` | Open settings |
 | `:theme <name>` | Switch theme |
 | `:sort <mode>` | Change sort mode |
 

@@ -48,15 +48,15 @@ impl Sort { fn name(self)-> &'static str { match self { Self::Priority=>"priorit
 enum Filter { Priority(String), Project(String), Context(String) }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InputMode { New, Edit, Search, Due, Command }
-struct Input { mode: InputMode, value: String, cursor: usize }
+struct Input { mode: InputMode, value: String, cursor: usize, search_before: Option<(String, usize)> }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen { Main, Help, Settings, Themes, Confirm, Mismatch }
 struct App<'a> {
     file: Option<&'a str>, tasks: Vec<Task>, config: Config, selected: usize, panel: Panel, cursors: [usize;3],
     show_completed: bool, highlight_overdue: bool, sort: Sort, search: String, filter: Option<Filter>,
-    pending_search: Option<(Instant, String)>,
+    pending_search: Option<(Instant, String)>, pending_priority: bool,
     input: Option<Input>, screen: Screen, menu: usize, theme_index: usize, pending_mode: String,
-    mismatch: String, mismatch_index: usize, history: Vec<Vec<Task>>, yanked: Option<Task>, log: Vec<String>, quit: bool,
+    mismatch: String, mismatch_index: usize, history: Vec<Vec<Task>>, redo: Vec<Vec<Task>>, yanked: Option<(Task, bool)>, log: Vec<String>, quit: bool,
 }
 impl<'a> App<'a> {
     fn new(file: Option<&'a str>) -> Result<Self> {
@@ -66,7 +66,7 @@ impl<'a> App<'a> {
         let mismatch = match (has_letter, has_number) { (true,true)=>"mixed",(true,false) if config.priority_mode != "letter"=>"letter",(false,true) if config.priority_mode != "number"=>"number",_=>"" }.to_string();
         let theme_index = THEMES.iter().position(|t| *t == config.theme).unwrap_or(0);
         let screen = if mismatch.is_empty() { Screen::Main } else { Screen::Mismatch };
-        Ok(Self { file, tasks, config, selected:0, panel:Panel::Tasks, cursors:[0;3], show_completed:false, highlight_overdue:false, sort:Sort::Priority, search:String::new(), filter:None, input:None, pending_search:None, screen, menu:0, theme_index, pending_mode:String::new(), mismatch, mismatch_index:0, history:Vec::new(), yanked:None, log:Vec::new(), quit:false })
+        Ok(Self { file, tasks, config, selected:0, panel:Panel::Tasks, cursors:[0;3], show_completed:false, highlight_overdue:false, sort:Sort::Priority, search:String::new(), filter:None, input:None, pending_search:None, pending_priority:false, screen, menu:0, theme_index, pending_mode:String::new(), mismatch, mismatch_index:0, history:Vec::new(), redo:Vec::new(), yanked:None, log:Vec::new(), quit:false })
     }
     fn priorities(&self) -> Vec<String> { let range = if self.config.priority_mode == "number" { b'0'..=b'9' } else { b'A'..=b'Z' }; range.map(|b| (b as char).to_string()).collect() }
     fn tags(&self, panel: Panel) -> Vec<String> { self.tasks.iter().flat_map(|t| if panel == Panel::Projects { &t.projects } else { &t.contexts }).cloned().collect::<BTreeSet<_>>().into_iter().collect() }
@@ -85,10 +85,14 @@ impl<'a> App<'a> {
     }
     fn current(&self) -> Option<usize> { self.indices().get(self.selected).copied() }
     fn clamp(&mut self) { self.selected = self.selected.min(self.indices().len().saturating_sub(1)); }
-    fn snapshot(&mut self) { if self.history.len() == 50 { self.history.remove(0); } self.history.push(self.tasks.clone()); }
+    fn snapshot(&mut self) { if self.history.len() == 50 { self.history.remove(0); } self.history.push(self.tasks.clone()); self.redo.clear(); }
     fn save(&self) -> Result<()> { if self.file.is_some_and(|p| !p.is_empty()) { save_tasks(&self.tasks, self.file)?; } Ok(()) }
     fn log(&mut self, msg: &str) { self.log.push(format!("{} {}", chrono::Local::now().format("%H:%M:%S"), msg)); if self.log.len()>100 { self.log.remove(0); } }
-    fn open(&mut self, mode: InputMode, value: String) { let cursor=value.len(); self.input=Some(Input {mode,value,cursor}); }
+    fn open(&mut self, mode: InputMode, value: String) {
+        let cursor = value.len();
+        let search_before = (mode == InputMode::Search).then(|| (self.search.clone(), self.selected));
+        self.input = Some(Input { mode, value, cursor, search_before });
+    }
     fn cursor_index(&self) -> usize { match self.panel { Panel::Tasks=>self.selected,Panel::Priorities=>self.cursors[0],Panel::Projects=>self.cursors[1],Panel::Contexts=>self.cursors[2] } }
     fn set_cursor(&mut self, index: usize) { match self.panel { Panel::Tasks=>self.selected=index,Panel::Priorities=>self.cursors[0]=index,Panel::Projects=>self.cursors[1]=index,Panel::Contexts=>self.cursors[2]=index } }
     fn panel_len(&self) -> usize { match self.panel { Panel::Tasks=>self.indices().len(),Panel::Priorities=>self.priorities().len(),p=>self.tags(p).len() } }
@@ -130,19 +134,46 @@ impl<'a> App<'a> {
                 "q"|"quit"|"q!"|"quit!"=>self.quit=true,
                 "w"|"write"=>{if self.file.is_some_and(|p|!p.is_empty()) {self.save()?;self.log("wrote file");}},
                 "wq"|"wq!"|"x"=>{self.save()?;self.quit=true;},
-                "h"|"help"=>self.screen=Screen::Help,"set"|"settings"=>{self.menu=0;self.theme_index=THEMES.iter().position(|n|*n==self.config.theme).unwrap_or(0);self.screen=Screen::Settings;},
+                "h"|"help"=>self.screen=Screen::Help,"setting"=>{self.menu=0;self.theme_index=THEMES.iter().position(|n|*n==self.config.theme).unwrap_or(0);self.screen=Screen::Settings;},
                 "e"|"edit"|"e!"|"reload"=>self.log("reload file"),
                 "sort priority"|"sort p"=>{self.sort=Sort::Priority;self.log("sort: priority");},"sort date"|"sort d"=>{self.sort=Sort::Date;self.log("sort: date");},"sort project"=>{self.sort=Sort::Project;self.log("sort: project");},"sort context"=>{self.sort=Sort::Context;self.log("sort: context");},
                 "u"|"undo"=>self.undo()?,_ if cmd.starts_with("theme ")=>{ self.config.theme=value.trim()[6..].to_string();self.log(&format!("theme: {}",self.config.theme)); },_ if !cmd.is_empty()=>self.log(&format!("unknown: {cmd}")),_=>{} }
             },_=>{}
         } Ok(())
     }
-    fn undo(&mut self) -> Result<()> { if let Some(previous)=self.history.pop() {self.tasks=previous; self.save()?;} Ok(()) }
+    fn undo(&mut self) -> Result<()> {
+        if let Some(previous) = self.history.pop() {
+            self.redo.push(std::mem::replace(&mut self.tasks, previous));
+            self.clamp();
+            self.save()?;
+        }
+        Ok(())
+    }
+    fn redo(&mut self) -> Result<()> {
+        if let Some(next) = self.redo.pop() {
+            self.history.push(std::mem::replace(&mut self.tasks, next));
+            self.clamp();
+            self.save()?;
+        }
+        Ok(())
+    }
     fn handle_input(&mut self, key: KeyEvent) -> Result<()> {
         let mut input=self.input.take().unwrap();
         let old_value = if input.mode==InputMode::Search {Some(input.value.clone())} else {None};
         match key.code {
-            KeyCode::Enter=>return self.submit(input), KeyCode::Esc=>return Ok(()),
+            KeyCode::Enter=>{
+                if input.mode==InputMode::Search {self.pending_search=None;}
+                return self.submit(input);
+            },
+            KeyCode::Esc=>{
+                if let Some((search, selected)) = input.search_before {
+                    self.pending_search=None;
+                    self.search=search;
+                    self.selected=selected;
+                    self.clamp();
+                }
+                return Ok(());
+            },
             KeyCode::Left=>{input.cursor=input.value[..input.cursor].char_indices().last().map_or(0,|(i,_)|i);},
             KeyCode::Right=>{if let Some(ch)=input.value[input.cursor..].chars().next(){input.cursor+=ch.len_utf8();}},
             KeyCode::Home=>input.cursor=0,KeyCode::End=>input.cursor=input.value.len(),
@@ -158,10 +189,39 @@ impl<'a> App<'a> {
         if key.code==KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {self.quit=true;return Ok(());}
         if self.input.is_some() {return self.handle_input(key);}
         if self.screen!=Screen::Main {return self.handle_screen(key.code);}
+        if self.pending_priority {
+            match key.code {
+                KeyCode::Esc => self.pending_priority = false,
+                KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    && ((self.config.priority_mode == "letter" && c.is_ascii_alphabetic())
+                        || (self.config.priority_mode == "number" && c.is_ascii_digit())) => {
+                    if let Some(i) = self.current() {
+                        let priority = c.to_ascii_uppercase().to_string();
+                        self.snapshot();
+                        self.tasks[i].priority = Some(priority.clone());
+                        save_tasks(&self.tasks, self.file)?;
+                        if let Some(index) = self.indices().iter().position(|&task| task == i) {
+                            self.selected = index;
+                        } else {
+                            self.clamp();
+                        }
+                        self.log(&format!("set priority ({priority})"));
+                    }
+                    self.pending_priority = false;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        if key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.redo()?;
+            self.log("redo");
+            return Ok(());
+        }
         match key.code {
             KeyCode::Char('q') if key.modifiers.is_empty()=>self.quit=true,
             KeyCode::Char(':')=>self.open(InputMode::Command,String::new()),
-            KeyCode::Esc=>{if self.panel!=Panel::Tasks {self.panel=Panel::Tasks;self.cursors[0]=0;} else if self.filter.is_some() {self.filter=None;self.selected=0;}},
+            KeyCode::Esc=>{if self.panel!=Panel::Tasks {self.panel=Panel::Tasks;self.cursors[0]=0;} else if self.filter.is_some() || !self.search.is_empty() {self.filter=None;self.search.clear();self.pending_search=None;self.selected=0;}},
             KeyCode::Tab=>{self.panel=match self.panel {Panel::Tasks=>Panel::Priorities,Panel::Priorities=>Panel::Projects,Panel::Projects=>Panel::Contexts,Panel::Contexts=>Panel::Tasks};self.cursors[0]=0;},
             KeyCode::Up|KeyCode::Char('k')=>self.set_cursor(self.cursor_index().saturating_sub(1)),
             KeyCode::Down|KeyCode::Char('j')=>self.set_cursor((self.cursor_index()+1).min(self.panel_len().saturating_sub(1))),
@@ -171,14 +231,26 @@ impl<'a> App<'a> {
             KeyCode::Char('v')=>{self.show_completed=!self.show_completed;self.clamp();self.log("toggle show completed");},
             KeyCode::Char('s')=>{self.sort=match self.sort {Sort::Priority=>Sort::Date,Sort::Date=>Sort::Project,Sort::Project=>Sort::Context,Sort::Context=>Sort::Priority};self.log("cycle sort mode");},
             KeyCode::Char('u')=>{self.undo()?;self.log("undo");},
-            KeyCode::Char(c) if self.panel==Panel::Tasks && ((self.config.priority_mode=="letter" && c.is_ascii_uppercase()) || (self.config.priority_mode=="number" && (c.is_ascii_digit() || "!@#$%^&*()".contains(c))))=>{if let Some(i)=self.current(){let c=match c {'!'=>'1','@'=>'2','#'=>'3','$'=>'4','%'=>'5','^'=>'6','&'=>'7','*'=>'8','('=>'9',')'=>'0',c=>c};self.snapshot();self.tasks[i].priority=Some(c.to_string());save_tasks(&self.tasks,self.file)?;self.log(&format!("set priority ({c})"));}},
+            KeyCode::Char('r') if self.panel==Panel::Tasks && self.current().is_some()=>self.pending_priority=true,
             KeyCode::Char('n'|'a')=>{self.open(InputMode::New,String::new());self.log("new task");},
             KeyCode::Char('e'|'i') if self.panel==Panel::Tasks=>if let Some(i)=self.current(){self.open(InputMode::Edit,self.tasks[i].text.clone());self.log("edit task");},
-            KeyCode::Char('/')=>{self.open(InputMode::Search,String::new());self.log("search");},
+            KeyCode::Char('/')=>{self.open(InputMode::Search,self.search.clone());self.log("search");},
             KeyCode::Char('d') if self.panel==Panel::Tasks=>{self.open(InputMode::Due,String::new());self.log("add due date");},
             KeyCode::Char('?')=>self.screen=Screen::Help,KeyCode::Char('o')=>self.highlight_overdue=!self.highlight_overdue,
-            KeyCode::Char('y') if self.panel==Panel::Tasks=>{if let Some(i)=self.current(){self.yanked=Some(self.tasks[i].clone());}self.log("yank task");},
-            KeyCode::Char('p') if self.panel==Panel::Tasks=>{self.log("paste task");if let Some(mut task)=self.yanked.clone(){self.snapshot();task.id=self.tasks.iter().map(|t|t.id).max().unwrap_or(0)+1;task.completed=false;task.completion_date=None;task.creation_date=Some(today());let id=task.id;self.tasks.push(task);self.save()?;if let Some(i)=self.indices().iter().position(|&i|self.tasks[i].id==id){self.selected=i;}}},
+            KeyCode::Char('y') if self.panel==Panel::Tasks=>{if let Some(i)=self.current(){self.yanked=Some((self.tasks[i].clone(), false));}self.log("yank task");},
+            KeyCode::Char('x') if self.panel==Panel::Tasks=>{if let Some(i)=self.current(){self.snapshot();self.yanked=Some((self.tasks.remove(i), true));self.save()?;self.clamp();self.log("cut task");}},
+            KeyCode::Char('p') if self.panel==Panel::Tasks=>{
+                self.log("paste task");
+                if let Some((mut task, cut))=self.yanked.clone() {
+                    self.snapshot();
+                    if !cut || self.tasks.iter().any(|existing| existing.id == task.id) {
+                        task.id=self.tasks.iter().map(|t|t.id).max().unwrap_or(0)+1;
+                    }
+                    if !cut {task.completed=false;task.completion_date=None;task.creation_date=Some(today());}
+                    let id=task.id;self.tasks.push(task);self.save()?;
+                    if let Some(i)=self.indices().iter().position(|&i|self.tasks[i].id==id){self.selected=i;}
+                }
+            },
             KeyCode::Char(',')=>{self.menu=0;self.theme_index=THEMES.iter().position(|n|*n==self.config.theme).unwrap_or(0);self.screen=Screen::Settings;},_=>{}
         } Ok(())
     }
@@ -306,10 +378,15 @@ fn draw_main(frame: &mut Frame, app: &App<'_>, c: Palette) {
             frame.render_widget(Paragraph::new(lines), inner);
         }
     }
-    let hints = if area.width < 70 {
-        format!("{} | Tab panels | / search | q quit | ? help", app.panel.name())
+    let hints = if app.pending_priority {
+        if app.config.priority_mode == "letter" { "Priority: a-z | Esc cancel".to_owned() }
+        else { "Priority: 0-9 | Esc cancel".to_owned() }
+    } else if app.filter.is_some() || !app.search.is_empty() {
+        format!("{} | Esc clear filter | r priority | q quit | ? help", app.panel.name())
+    } else if area.width < 70 {
+        format!("{} | r priority | x cut | p paste | ^R redo | q quit | ? help", app.panel.name())
     } else {
-        format!("{} | {} | Tab panels | j/k move | n new | / search | q quit | ? help", app.panel.name(), app.sort.name())
+        format!("{}  sort:{}  r rank  x cut  p paste  u undo  ^R redo  q quit  ? help", app.panel.name(), app.sort.name())
     };
     frame.render_widget(Paragraph::new(hints).style(Style::default().fg(c.dim)), footer);
     if let Some(input) = &app.input {
@@ -349,7 +426,7 @@ fn draw_screen(frame: &mut Frame, app: &App<'_>, c: Palette) {
     let heading=|s: String| Line::styled(s,Style::default().fg(c.highlight).add_modifier(Modifier::BOLD));
     match app.screen {
         Screen::Help=>{
-            for s in ["Keyboard Shortcuts","","Navigation:","  j/k, Up/Down    Move up/down in list","  TAB             Cycle through panels","  g, G            Go to top/bottom","  q / :q          Quit","","Task Actions:","  space           Toggle task completion","  Enter, e, i     Edit task text","  Shift+A-Z / 0-9 Set priority","  n, a            Add new task","  y / p           Yank / Paste task","  x               Delete task","","View:","  v               Toggle completed tasks","  /               Search tasks","  s               Cycle sort mode","  u               Undo last action","","Commands:","  :w :write       Save file","  :wq :x          Save and quit","  :set            Open settings","  :help           Show this help","","Press any key to close..."] {
+            for s in ["Keyboard Shortcuts","","Navigation:","  j/k, Up/Down    Move up/down in list","  TAB             Cycle through panels","  g, G            Go to top/bottom","  q / :q          Quit","","Task Actions:","  space           Toggle task completion","  Enter, e, i     Edit task text","  r then a-z/0-9 Set priority (Esc cancels)","  n, a            Add new task","  x / y / p       Cut / Yank / Paste task","","View:","  v               Toggle completed tasks","  /               Search tasks","  s               Cycle sort mode","  u / Ctrl+R      Undo / Redo","","Commands:","  :w :write       Save file","  :wq :x          Save and quit","  :setting        Open settings","  :help           Show this help","","Press any key to close..."] {
                 let style=if s=="Keyboard Shortcuts" {Style::default().fg(c.highlight).add_modifier(Modifier::BOLD)} else if matches!(s,"Navigation:"|"Task Actions:"|"View:"|"Commands:") {Style::default().fg(c.project).add_modifier(Modifier::BOLD)} else if s=="Press any key to close..." {Style::default().fg(c.muted)} else {Style::default().fg(c.text)};
                 lines.push(Line::styled(s,style));
             }
@@ -407,6 +484,7 @@ pub fn run(file: Option<&str>) -> Result<()> {
             if app.pending_search.as_ref().is_some_and(|(deadline,_)| *deadline<=now) {
                 let (_,value)=app.pending_search.take().unwrap();
                 app.search=value;
+                app.selected=0;
             }
             terminal.draw(|frame|draw(frame,&app))?;
             if app.quit {break;}
