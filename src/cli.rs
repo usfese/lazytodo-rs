@@ -14,6 +14,7 @@ fn cli() -> Command {
     Command::new("todo")
         .about("Fast and beautiful CLI todo.txt manager")
         .args_override_self(true)
+        .disable_help_subcommand(true)
         .version("1.0.0")
         .arg(Arg::new("file").short('f').long("file").value_name("path").global(true).allow_hyphen_values(true)
             .help("Path to todo.txt file (default: ~/todo.txt)"))
@@ -45,7 +46,6 @@ fn command_name(args: &[String]) -> Option<&str> {
     while let Some(arg) = iter.next() {
         if arg == "-f" || arg == "--file" { iter.next(); continue; }
         if arg.starts_with("--file=") || (arg.starts_with("-f") && arg.len() > 2) { continue; }
-        if arg == "help" { return iter.next().map(String::as_str); }
         if !arg.starts_with('-') {
             return Some(arg);
         }
@@ -110,7 +110,7 @@ fn help(name: Option<&str>) -> String {
             output.push_str(&format!("  {term:width$}  {description}\n"));
         }
     }
-    if name.is_some() { output.push('\n'); }
+    // Commander ends help with the newline already written for the final item.
     output
 }
 
@@ -168,8 +168,14 @@ fn parse_error(error: &clap::Error, args: &[String]) -> String {
             let invalid = if invalid.is_empty() { context(ContextKind::InvalidArg) } else { invalid };
             let invalid = invalid.trim_matches('\'');
             if !invalid.starts_with('-') && command.is_none_or(|c| !matches!(c, "add" | "list" | "do" | "edit" | "delete" | "pri" | "depri" | "interactive" | "tui")) {
-                let choices = ["add", "list", "ls", "do", "edit", "delete", "rm", "pri", "depri", "interactive", "i", "tui", "help"];
-                format!("error: unknown command '{invalid}'{}", suggestion(invalid, &choices))
+                let mut positional = 0;
+                let mut args = args.iter().skip(1);
+                while let Some(arg) = args.next() {
+                    if arg == "-f" || arg == "--file" { args.next(); continue; }
+                    if arg.starts_with('-') { continue; }
+                    positional += 1;
+                }
+                format!("error: too many arguments. Expected 0 arguments but got {positional}.")
             } else if !invalid.starts_with('-') {
                 let name = command.unwrap();
                 let expected = match name { "do" | "delete" | "depri" => 1, "pri" => 2, _ => 0 };
