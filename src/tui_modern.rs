@@ -57,12 +57,12 @@ struct Input {
     completion_dismissed: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Screen { Main, Help, Settings, Themes, Confirm, Mismatch }
+enum Screen { Main, Help, Settings, Themes, Confirm, Mismatch, Archive }
 struct App<'a> {
     file: Option<&'a str>, tasks: Vec<Task>, config: Config, selected: usize, panel: Panel, cursors: [usize;3],
     show_completed: bool, highlight_overdue: bool, sort: Sort, search: String, filter: Option<Filter>,
     pending_search: Option<(Instant, String)>, pending_priority: bool,
-    input: Option<Input>, screen: Screen, menu: usize, theme_index: usize, pending_mode: String,
+    input: Option<Input>, screen: Screen, menu: usize, theme_index: usize, pending_mode: String, archive_scroll: usize,
     mismatch: String, mismatch_index: usize, history: Vec<Vec<Task>>, redo: Vec<Vec<Task>>, yanked: Option<(Task, bool)>, log: Vec<String>, quit: bool,
 }
 impl<'a> App<'a> {
@@ -73,7 +73,16 @@ impl<'a> App<'a> {
         let mismatch = match (has_letter, has_number) { (true,true)=>"mixed",(true,false) if config.priority_mode != "letter"=>"letter",(false,true) if config.priority_mode != "number"=>"number",_=>"" }.to_string();
         let theme_index = THEMES.iter().position(|t| *t == config.theme).unwrap_or(0);
         let screen = if mismatch.is_empty() { Screen::Main } else { Screen::Mismatch };
-        Ok(Self { file, tasks, config, selected:0, panel:Panel::Tasks, cursors:[0;3], show_completed:false, highlight_overdue:false, sort:Sort::Priority, search:String::new(), filter:None, input:None, pending_search:None, pending_priority:false, screen, menu:0, theme_index, pending_mode:String::new(), mismatch, mismatch_index:0, history:Vec::new(), redo:Vec::new(), yanked:None, log:Vec::new(), quit:false })
+        Ok(Self { file, tasks, config, selected:0, panel:Panel::Tasks, cursors:[0;3], show_completed:false, highlight_overdue:false, sort:Sort::Priority, search:String::new(), filter:None, input:None, pending_search:None, pending_priority:false, screen, menu:0, theme_index, pending_mode:String::new(), archive_scroll:0, mismatch, mismatch_index:0, history:Vec::new(), redo:Vec::new(), yanked:None, log:Vec::new(), quit:false })
+    }
+    fn archive_line_count(&self) -> usize {
+        let completed: Vec<_> = self.tasks.iter().filter(|task| task.completed).collect();
+        let dates: BTreeSet<_> = completed.iter().map(|task| task.completion_date.as_deref().filter(|date| !date.is_empty())).collect();
+        completed.len() + dates.len()
+    }
+    fn archive_max_scroll(&self) -> usize {
+        let visible = ratatui::crossterm::terminal::size().map_or(1, |(_, height)| usize::from(height.saturating_sub(3)));
+        self.archive_line_count().saturating_sub(visible)
     }
     fn priorities(&self) -> Vec<String> { let range = if self.config.priority_mode == "number" { b'0'..=b'9' } else { b'A'..=b'Z' }; range.map(|b| (b as char).to_string()).collect() }
     fn tags(&self, panel: Panel) -> Vec<String> { self.tasks.iter().flat_map(|t| if panel == Panel::Projects { &t.projects } else { &t.contexts }).cloned().collect::<BTreeSet<_>>().into_iter().collect() }
@@ -140,6 +149,14 @@ impl<'a> App<'a> {
     fn handle_screen(&mut self, key: KeyCode) -> Result<()> {
         match self.screen {
             Screen::Help => self.screen=Screen::Main,
+            Screen::Archive => match key {
+                KeyCode::Esc | KeyCode::Char('q') => self.screen=Screen::Main,
+                KeyCode::Up | KeyCode::Char('k') => self.archive_scroll=self.archive_scroll.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => self.archive_scroll=(self.archive_scroll+1).min(self.archive_max_scroll()),
+                KeyCode::Char('g') | KeyCode::Home => self.archive_scroll=0,
+                KeyCode::Char('G') | KeyCode::End => self.archive_scroll=self.archive_max_scroll(),
+                _ => {}
+            },
             Screen::Mismatch => match key { KeyCode::Up|KeyCode::Char('k')=>self.mismatch_index=self.mismatch_index.saturating_sub(1), KeyCode::Down|KeyCode::Char('j')=>self.mismatch_index=(self.mismatch_index+1).min(2), KeyCode::Enter=>self.apply_mismatch(self.mismatch_index)?, KeyCode::Char(c @ '1'..='3')=>self.apply_mismatch(c as usize-'1' as usize)?, KeyCode::Esc|KeyCode::Char('q')=>self.screen=Screen::Main,_=>{} },
             Screen::Settings => match key { KeyCode::Esc|KeyCode::Char('q'|',')=>self.screen=Screen::Main, KeyCode::Up|KeyCode::Char('k')=>self.menu=0, KeyCode::Down|KeyCode::Char('j')=>self.menu=1, KeyCode::Enter if self.menu==1=>self.screen=Screen::Themes, KeyCode::Enter=>{ self.pending_mode=if self.config.priority_mode=="letter" {"number"} else {"letter"}.into(); if self.tasks.iter().any(|t|t.priority.as_ref().is_some_and(|p|!p.is_empty())) {self.screen=Screen::Confirm;} else {self.config.priority_mode=self.pending_mode.clone(); self.save_setting(true)?;} },_=>{} },
             Screen::Themes => match key { KeyCode::Esc=>self.screen=Screen::Settings,KeyCode::Up|KeyCode::Char('k')=>self.theme_index=self.theme_index.saturating_sub(1),KeyCode::Down|KeyCode::Char('j')=>self.theme_index=(self.theme_index+1).min(THEMES.len()-1),KeyCode::Enter=>{self.config.theme=THEMES[self.theme_index].into();self.save_setting(false)?;self.screen=Screen::Settings;},_=>{} },
@@ -299,6 +316,7 @@ impl<'a> App<'a> {
             KeyCode::Enter=>{if self.panel==Panel::Tasks {if let Some(i)=self.current(){self.open(InputMode::Edit,self.tasks[i].text.clone());}} else {self.filter=match self.panel {Panel::Priorities=>self.priorities().get(self.cursors[0]).cloned().map(Filter::Priority),Panel::Projects=>self.tags(Panel::Projects).get(self.cursors[1]).cloned().map(Filter::Project),Panel::Contexts=>self.tags(Panel::Contexts).get(self.cursors[2]).cloned().map(Filter::Context),_=>None};self.panel=Panel::Tasks;self.selected=0;}},
             KeyCode::Char(' ') if self.panel==Panel::Tasks=>{let label=self.current().map(|i|self.tasks[i].text.chars().take(30).collect::<String>()).unwrap_or_else(||"task".into());self.log(&format!("toggle: {label}..."));if let Some(i)=self.current(){self.snapshot();let t=&mut self.tasks[i];t.completed=!t.completed;t.completion_date=if t.completed {Some(today())} else {None};self.save()?;}},
             KeyCode::Char('v')=>{self.show_completed=!self.show_completed;self.clamp();self.log("toggle show completed");},
+            KeyCode::Char('D')=>{self.archive_scroll=0;self.screen=Screen::Archive;},
             KeyCode::Char('s')=>{self.sort=match self.sort {Sort::Priority=>Sort::Date,Sort::Date=>Sort::Project,Sort::Project=>Sort::Context,Sort::Context=>Sort::Priority};self.log("cycle sort mode");},
             KeyCode::Char('u')=>{self.undo()?;self.log("undo");},
             KeyCode::Char('r') if self.panel==Panel::Tasks && self.current().is_some()=>self.pending_priority=true,
@@ -452,11 +470,11 @@ fn draw_main(frame: &mut Frame, app: &App<'_>, c: Palette) {
         if app.config.priority_mode == "letter" { "Priority: a-z | Esc cancel".to_owned() }
         else { "Priority: 0-9 | Esc cancel".to_owned() }
     } else if app.filter.is_some() || !app.search.is_empty() {
-        format!("{} | Esc clear filter | r priority | q quit | ? help", app.panel.name())
+        format!("{} | Esc clear | D archive | r rank | q quit | ? help", app.panel.name())
     } else if area.width < 70 {
-        format!("{} | r priority | x cut | p paste | ^R redo | q quit | ? help", app.panel.name())
+        format!("{} | D archive | r rank | x cut | p paste | q quit | ?", app.panel.name())
     } else {
-        format!("{}  sort:{}  r rank  x cut  p paste  u undo  ^R redo  q quit  ? help", app.panel.name(), app.sort.name())
+        format!("{}  sort:{}  D archive  r rank  x cut  p paste  u undo  ^R redo  q quit  ?", app.panel.name(), app.sort.name())
     };
     frame.render_widget(Paragraph::new(hints).style(Style::default().fg(c.dim)), footer);
     if let Some(input) = &app.input {
@@ -519,7 +537,7 @@ fn draw_screen(frame: &mut Frame, app: &App<'_>, c: Palette) {
     let heading=|s: String| Line::styled(s,Style::default().fg(c.highlight).add_modifier(Modifier::BOLD));
     match app.screen {
         Screen::Help=>{
-            for s in ["Keyboard Shortcuts","","Navigation:","  j/k, Up/Down    Move up/down in list","  Tab/l           Next panel","  Shift+Tab/h     Previous panel","  g, G            Go to top/bottom","  q / :q          Quit","","Task Actions:","  space           Toggle task completion","  Enter, e, i     Edit task text","  r then a-z/0-9 Set priority (Esc cancels)","  n, a            Add new task","  x / y / p       Cut / Yank / Paste task","","View:","  v               Toggle completed tasks","  /               Search tasks","  s               Cycle sort mode","  u / Ctrl+R      Undo / Redo","","Commands:","  :w :write       Save file","  :wq :x          Save and quit","  :setting        Open settings","  :help           Show this help","","Press any key to close..."] {
+            for s in ["Keyboard Shortcuts","","Navigation:","  j/k, Up/Down    Move up/down in list","  Tab/l           Next panel","  Shift+Tab/h     Previous panel","  g, G            Go to top/bottom","  q / :q          Quit","","Task Actions:","  space           Toggle task completion","  Enter, e, i     Edit task text","  r then a-z/0-9 Set priority (Esc cancels)","  n, a            Add new task","  x / y / p       Cut / Yank / Paste task","","View:","  v               Toggle completed tasks","  D               Completed tasks by date","  /               Search tasks","  s               Cycle sort mode","  u / Ctrl+R      Undo / Redo","","Commands:","  :w :write       Save file","  :wq :x          Save and quit","  :setting        Open settings","  :help           Show this help","","Press any key to close..."] {
                 let style=if s=="Keyboard Shortcuts" {Style::default().fg(c.highlight).add_modifier(Modifier::BOLD)} else if matches!(s,"Navigation:"|"Task Actions:"|"View:"|"Commands:") {Style::default().fg(c.project).add_modifier(Modifier::BOLD)} else if s=="Press any key to close..." {Style::default().fg(c.muted)} else {Style::default().fg(c.text)};
                 lines.push(Line::styled(s,style));
             }
@@ -555,7 +573,7 @@ fn draw_screen(frame: &mut Frame, app: &App<'_>, c: Palette) {
             for (i,(label,description)) in options.into_iter().enumerate() {lines.push(Line::styled(format!("{} [{}] {}",if i==app.mismatch_index {">"} else {" "},i+1,label),Style::default().fg(if i==app.mismatch_index {c.highlight} else {c.text})));lines.push(Line::styled(format!("    {description}"),Style::default().fg(c.context)));}
             lines.push(Line::raw(""));lines.push(Line::styled("j/k or arrows to navigate, Enter to select, Esc to ignore",Style::default().fg(c.context)));
         },
-        Screen::Main=>{}
+        Screen::Main | Screen::Archive=>{}
     }
     let height=(lines.len() as u16).saturating_add(4).min(area.height);
     let widget=Paragraph::new(lines).wrap(Wrap {trim:false});
@@ -563,9 +581,38 @@ fn draw_screen(frame: &mut Frame, app: &App<'_>, c: Palette) {
     else if app.screen==Screen::Mismatch {frame.render_widget(widget.block(block("",false,c).border_type(ratatui::widgets::BorderType::Double).padding(Padding::new(2,2,1,1))),Rect { height, ..area });}
     else {frame.render_widget(widget.block(block("",false,c).padding(Padding::uniform(1))),Rect { height, ..area });}
 }
+fn draw_archive(frame: &mut Frame, app: &App<'_>, c: Palette) {
+    let area = frame.area();
+    let [body, footer] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+    let panel = block("Completed by date", true, c);
+    let inner = panel.inner(body);
+    frame.render_widget(panel, body);
+    let mut tasks: Vec<_> = app.tasks.iter().filter(|task| task.completed).collect();
+    tasks.sort_by(|a, b| b.completion_date.cmp(&a.completion_date).then(a.id.cmp(&b.id)));
+    let mut lines = Vec::new();
+    let mut previous: Option<Option<&str>> = None;
+    for task in tasks {
+        let date = task.completion_date.as_deref().filter(|date| !date.is_empty());
+        if previous != Some(date) {
+            lines.push(Line::styled(date.unwrap_or("No completion date").to_owned(), Style::default().fg(c.highlight).add_modifier(Modifier::BOLD)));
+            previous = Some(date);
+        }
+        let priority = task.priority.as_deref().map_or(String::new(), |priority| format!("({priority}) "));
+        lines.push(Line::styled(format!("  ✓ {priority}{}", task.text), Style::default().fg(c.text)));
+    }
+    if lines.is_empty() { lines.push(Line::styled("No completed tasks yet.", Style::default().fg(c.dim))); }
+    let scroll = app.archive_scroll.min(u16::MAX as usize) as u16;
+    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), inner);
+    frame.render_widget(Paragraph::new("j/k scroll | g/G top/bottom | Esc/q back").style(Style::default().fg(c.dim)), footer);
+}
+
 fn draw(frame: &mut Frame, app: &App<'_>) {
     let c=palette(&app.config.theme);
-    if app.screen==Screen::Main {draw_main(frame,app,c);} else {draw_screen(frame,app,c);}
+    match app.screen {
+        Screen::Main => draw_main(frame, app, c),
+        Screen::Archive => draw_archive(frame, app, c),
+        _ => draw_screen(frame, app, c),
+    }
 }
 
 pub fn run(file: Option<&str>) -> Result<()> {

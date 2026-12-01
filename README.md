@@ -78,6 +78,7 @@ While adding or editing a task, type `+` or `@` after a space to suggest existin
 | Key | Action |
 |-----|--------|
 | `v` | Toggle show completed tasks |
+| `D` | View completed tasks grouped by completion date; `Esc` returns |
 | `/` | Search tasks; `Esc` cancels while typing |
 | `s` | Cycle sort mode |
 | `o` | Toggle highlight overdue |
@@ -85,6 +86,8 @@ While adding or editing a task, type `+` or `@` after a space to suggest existin
 | `Ctrl+R` | Redo last undone action |
 | `?` | Show help |
 | `,` | Open settings |
+
+The completed-by-date view is read-only: completed tasks remain in the original todo.txt file.
 
 #### Vim Commands
 | Command | Action |
