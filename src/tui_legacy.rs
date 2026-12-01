@@ -127,7 +127,7 @@ impl App {
     fn selected_task(&self) -> Option<usize> { self.filtered.get(self.selected).copied() }
     fn history(&mut self) { self.history.push(self.tasks.clone()); if self.history.len() > 50 { self.history.remove(0); } }
     fn save(&mut self) -> Result<()> { save_tasks(&self.tasks, self.file.as_deref())?; self.refresh(); Ok(()) }
-    fn priorities(&self) -> Vec<String> { if self.config.priority_mode == "letter" { ('A'..='Z').map(|c| c.to_string()).collect() } else { ('0'..='9').map(|c| c.to_string()).collect() } }
+    fn priorities(&self) -> Vec<String> { if self.config.priority_mode == "letter" { ('A'..='E').map(|c| c.to_string()).collect() } else { ('0'..='4').map(|c| c.to_string()).collect() } }
     fn tag_list(&self, projects: bool) -> Vec<String> {
         let mut tags: Vec<_> = self.tasks.iter().flat_map(|t| if projects { &t.projects } else { &t.contexts }).cloned().collect::<BTreeSet<_>>().into_iter().collect();
         tags.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
@@ -241,7 +241,7 @@ impl App {
             KeyCode::Char('G') => { if self.panel == Panel::Tasks { self.selected = self.filtered.len().saturating_sub(1); self.element = 0; } else { self.panel_cursor = self.panel_count().saturating_sub(1); } }
             KeyCode::Char(' ') => { if let Some(i) = self.selected_task() { self.history(); let t = &mut self.tasks[i]; t.completed = !t.completed; t.completion_date = if t.completed { Some(today()) } else { None }; self.save()?; } }
             KeyCode::Enter | KeyCode::Char('e') => { if let Some(i) = self.selected_task() { self.prompt(PromptKind::Edit, "Edit task:", self.tasks[i].text.clone()); } }
-            KeyCode::Char(c) if (self.config.priority_mode == "letter" && c.is_ascii_uppercase()) || (self.config.priority_mode == "number" && (c.is_ascii_digit() || "!@#$%^&*()".contains(c))) => {
+            KeyCode::Char(c) if (self.config.priority_mode == "letter" && ('A'..='E').contains(&c)) || (self.config.priority_mode == "number" && (('0'..='4').contains(&c) || "!@#$)".contains(c))) => {
                 let p = if c.is_ascii_digit() || c.is_ascii_uppercase() { c } else { let n = "!@#$%^&*()".find(c).unwrap(); if n == 9 { '0' } else { (b'1' + n as u8) as char } };
                 if let Some(i) = self.selected_task() { self.history(); self.tasks[i].priority = Some(p.to_string()); self.save()?; }
             }
@@ -349,7 +349,7 @@ fn panel_lines(app: &App) -> Vec<Line<'static>> {
 fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
     if app.help {
-        let priority = if app.config.priority_mode == "letter" { "Shift+Letter  Set priority (e.g., Shift+A for priority A)" } else { "0-9           Set priority (0=highest, 9=lowest)" };
+        let priority = if app.config.priority_mode == "letter" { "Shift+A-E     Set priority (e.g., Shift+A for priority A)" } else { "0-4           Set priority (0=highest, 4=lowest)" };
         let help = format!("Keyboard Shortcuts\n\nNavigation:\n  ↑/k, ↓/j      Move up/down (tasks or within panels)\n  ←/h, →/l      Move left/right between task elements\n  TAB           Cycle through panels (tasks → priorities → stats → projects → contexts)\n  g, G          Go to top/bottom\n\nPanel Actions:\n  enter         (in non-task panels) Filter by selected item\n  ESC           Return to tasks panel\n\nTask Actions:\n  space         Toggle task completion\n  enter, e      Edit task text\n  {priority}\n  p             Add project tag (+tag)\n  c             Add context tag (@tag)\n  d             Add due date\n  n, a          Add new task\n  x             Delete task\n  delete/bksp   Delete selected element\n\nView:\n  v             Toggle show/hide completed tasks\n  o             Toggle highlight overdue/due today\n  /             Search/filter tasks\n  s             Cycle sort mode\n  r             Refresh from file\n\nOther:\n  u             Undo last action\n  z             Purge all completed tasks (with confirmation)\n  ,             Settings (priority mode, etc.)\n  ?             Show this help\n  q, ESC        Quit\n\nPress any key to close help...\nCurrent priority mode: {}", app.config.priority_mode);
         let mut lines = vec![Line::raw("")];
         lines.extend(help.lines().map(|line| {
@@ -371,8 +371,8 @@ fn draw(frame: &mut Frame, app: &App) {
             Line::styled("Settings", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
             Line::raw(""),
             Line::styled("Priority Mode:", Style::default().add_modifier(Modifier::BOLD)),
-            Line::from(vec![Span::raw("  "), Span::styled(format!("{letter} "), if letter == "•" { Style::default().fg(Color::Green) } else { Style::default().add_modifier(Modifier::DIM) }), Span::raw("Letter (A-Z)")]),
-            Line::from(vec![Span::raw("  "), Span::styled(format!("{number} "), if number == "•" { Style::default().fg(Color::Green) } else { Style::default().add_modifier(Modifier::DIM) }), Span::raw("Number (0-9)")]),
+            Line::from(vec![Span::raw("  "), Span::styled(format!("{letter} "), if letter == "•" { Style::default().fg(Color::Green) } else { Style::default().add_modifier(Modifier::DIM) }), Span::raw("Letter (A-E)")]),
+            Line::from(vec![Span::raw("  "), Span::styled(format!("{number} "), if number == "•" { Style::default().fg(Color::Green) } else { Style::default().add_modifier(Modifier::DIM) }), Span::raw("Number (0-4)")]),
             Line::raw(""),
             Line::styled("Press 1 to toggle priority mode", Style::default().add_modifier(Modifier::DIM)),
             Line::styled("Press ESC or q to close", Style::default().add_modifier(Modifier::DIM)),

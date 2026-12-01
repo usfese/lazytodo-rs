@@ -84,7 +84,7 @@ impl<'a> App<'a> {
         let visible = ratatui::crossterm::terminal::size().map_or(1, |(_, height)| usize::from(height.saturating_sub(3)));
         self.archive_line_count().saturating_sub(visible)
     }
-    fn priorities(&self) -> Vec<String> { let range = if self.config.priority_mode == "number" { b'0'..=b'9' } else { b'A'..=b'Z' }; range.map(|b| (b as char).to_string()).collect() }
+    fn priorities(&self) -> Vec<String> { let range = if self.config.priority_mode == "number" { b'0'..=b'4' } else { b'A'..=b'E' }; range.map(|b| (b as char).to_string()).collect() }
     fn tags(&self, panel: Panel) -> Vec<String> { self.tasks.iter().flat_map(|t| if panel == Panel::Projects { &t.projects } else { &t.contexts }).cloned().collect::<BTreeSet<_>>().into_iter().collect() }
     fn indices(&self) -> Vec<usize> {
         let search = self.search.to_lowercase();
@@ -272,8 +272,8 @@ impl<'a> App<'a> {
             match key.code {
                 KeyCode::Esc => self.pending_priority = false,
                 KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                    && ((self.config.priority_mode == "letter" && c.is_ascii_alphabetic())
-                        || (self.config.priority_mode == "number" && c.is_ascii_digit())) => {
+                    && ((self.config.priority_mode == "letter" && ('A'..='E').contains(&c.to_ascii_uppercase()))
+                        || (self.config.priority_mode == "number" && ('0'..='4').contains(&c))) => {
                     if let Some(i) = self.current() {
                         let priority = c.to_ascii_uppercase().to_string();
                         self.snapshot();
@@ -467,8 +467,8 @@ fn draw_main(frame: &mut Frame, app: &App<'_>, c: Palette) {
         }
     }
     let hints = if app.pending_priority {
-        if app.config.priority_mode == "letter" { "Priority: a-z | Esc cancel".to_owned() }
-        else { "Priority: 0-9 | Esc cancel".to_owned() }
+        if app.config.priority_mode == "letter" { "Priority: a-e | Esc cancel".to_owned() }
+        else { "Priority: 0-4 | Esc cancel".to_owned() }
     } else if app.filter.is_some() || !app.search.is_empty() {
         format!("{} | Esc clear | D archive | r rank | q quit | ? help", app.panel.name())
     } else if area.width < 70 {
@@ -537,7 +537,7 @@ fn draw_screen(frame: &mut Frame, app: &App<'_>, c: Palette) {
     let heading=|s: String| Line::styled(s,Style::default().fg(c.highlight).add_modifier(Modifier::BOLD));
     match app.screen {
         Screen::Help=>{
-            for s in ["Keyboard Shortcuts","","Navigation:","  j/k, Up/Down    Move up/down in list","  Tab/l           Next panel","  Shift+Tab/h     Previous panel","  g, G            Go to top/bottom","  q / :q          Quit","","Task Actions:","  space           Toggle task completion","  Enter, e, i     Edit task text","  r then a-z/0-9 Set priority (Esc cancels)","  n, a            Add new task","  x / y / p       Cut / Yank / Paste task","","View:","  v               Toggle completed tasks","  D               Completed tasks by date","  /               Search tasks","  s               Cycle sort mode","  u / Ctrl+R      Undo / Redo","","Commands:","  :w :write       Save file","  :wq :x          Save and quit","  :setting        Open settings","  :help           Show this help","","Press any key to close..."] {
+            for s in ["Keyboard Shortcuts","","Navigation:","  j/k, Up/Down    Move up/down in list","  Tab/l           Next panel","  Shift+Tab/h     Previous panel","  g, G            Go to top/bottom","  q / :q          Quit","","Task Actions:","  space           Toggle task completion","  Enter, e, i     Edit task text","  r then a-e/0-4 Set priority (Esc cancels)","  n, a            Add new task","  x / y / p       Cut / Yank / Paste task","","View:","  v               Toggle completed tasks","  D               Completed tasks by date","  /               Search tasks","  s               Cycle sort mode","  u / Ctrl+R      Undo / Redo","","Commands:","  :w :write       Save file","  :wq :x          Save and quit","  :setting        Open settings","  :help           Show this help","","Press any key to close..."] {
                 let style=if s=="Keyboard Shortcuts" {Style::default().fg(c.highlight).add_modifier(Modifier::BOLD)} else if matches!(s,"Navigation:"|"Task Actions:"|"View:"|"Commands:") {Style::default().fg(c.project).add_modifier(Modifier::BOLD)} else if s=="Press any key to close..." {Style::default().fg(c.muted)} else {Style::default().fg(c.text)};
                 lines.push(Line::styled(s,style));
             }
@@ -545,7 +545,7 @@ fn draw_screen(frame: &mut Frame, app: &App<'_>, c: Palette) {
         },
         Screen::Settings=>{
             lines.push(heading("Settings".into()));lines.push(Line::raw(""));
-            let p=if app.config.priority_mode=="letter" {"Letter (A-Z)"} else {"Number (0-9)"};
+            let p=if app.config.priority_mode=="letter" {"Letter (A-E)"} else {"Number (0-4)"};
             for (i,s) in [format!("Priority Mode: {p}"),format!("Theme: {}",THEMES.iter().position(|n|*n==app.config.theme).map_or(app.config.theme.as_str(),|i|THEME_NAMES[i]))].into_iter().enumerate() {
                 lines.push(Line::styled(format!("{}{}",if i==app.menu {"> "} else {"  "},s),Style::default().fg(if i==app.menu {c.highlight} else {c.text}).add_modifier(if i==app.menu {Modifier::BOLD} else {Modifier::empty()})));
             }

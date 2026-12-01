@@ -69,10 +69,12 @@ lazytodo -f todo.txt tui        # Use specific file
 | `x` | Cut task |
 | `y` | Yank (copy) task |
 | `p` | Paste task |
-| `r`, then `a-z` | Set priority (letter mode); `Esc` cancels |
-| `r`, then `0-9` | Set priority (number mode); `Esc` cancels |
+| `r`, then `a-e` | Set priority (letter mode); `Esc` cancels |
+| `r`, then `0-4` | Set priority (number mode); `Esc` cancels |
 
 While adding or editing a task, type `+` or `@` after a space to suggest existing projects or contexts. Use `↑` / `↓` or `Tab` / `Shift+Tab` to choose, `Enter` to insert, and `Esc` to dismiss suggestions.
+
+The TUI offers five priority levels: A-E or 0-4. Existing priorities outside these ranges remain in todo.txt and are still displayed.
 
 #### View
 | Key | Action |
@@ -142,7 +144,7 @@ Shows DUE/OVERDUE count, DONE TODAY, and ACTIVE tasks.
 Config file: `~/.config/todo-tui/config.toml`
 
 ```toml
-# Priority mode: 'letter' (A-Z) or 'number' (0-9)
+# Priority mode: 'letter' (A-E) or 'number' (0-4)
 priorityMode = "number"
 
 # Color theme
