@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use chrono::Utc;
 use ratatui::{
+    buffer::CellWidth,
     crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -18,7 +19,7 @@ const THEMES: [&str; 8] = ["catppuccin", "dracula", "nord", "gruvbox", "tokyoNig
 const THEME_NAMES: [&str; 8] = ["Catppuccin", "Dracula", "Nord", "Gruvbox", "Tokyo Night", "Solarized", "One Dark", "Monokai"];
 
 #[derive(Clone, Copy)]
-struct Palette { high: Color, medium: Color, low: Color, success: Color, muted: Color, border: Color, highlight: Color, overdue: Color, project: Color, context: Color, date: Color, text: Color, dim: Color, background: Color, selection: Color }
+struct Palette { high: Color, medium: Color, low: Color, success: Color, muted: Color, border: Color, highlight: Color, overdue: Color, project: Color, context: Color, date: Color, text: Color, dim: Color, background: Color }
 fn palette(name: &str) -> Palette {
     let values: [u32; 15] = match name {
         "dracula" => [0xff5555,0xffb86c,0x8be9fd,0x50fa7b,0x6272a4,0x44475a,0xf1fa8c,0xff79c6,0xbd93f9,0x8be9fd,0xff79c6,0xf8f8f2,0x6272a4,0x282a36,0x44475a],
@@ -31,7 +32,7 @@ fn palette(name: &str) -> Palette {
         _ => [0xf38ba8,0xfab387,0x89b4fa,0xa6e3a1,0x6c7086,0x585b70,0xf9e2af,0xeba0ac,0xcba6f7,0x94e2d5,0xf5c2e7,0xcdd6f4,0xa6adc8,0x1e1e2e,0x45475a],
     };
     let c = values.map(|v| Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8));
-    Palette { high:c[0], medium:c[1], low:c[2], success:c[3], muted:c[4], border:c[5], highlight:c[6], overdue:c[7], project:c[8], context:c[9], date:c[10], text:c[11], dim:c[12], background:c[13], selection:c[14] }
+    Palette { high:c[0], medium:c[1], low:c[2], success:c[3], muted:c[4], border:c[5], highlight:c[6], overdue:c[7], project:c[8], context:c[9], date:c[10], text:c[11], dim:c[12], background:Color::Reset }
 }
 fn today() -> String { Utc::now().format("%Y-%m-%d").to_string() }
 fn priority_color(p: Option<&str>, c: Palette) -> Color {
@@ -53,7 +54,7 @@ enum Screen { Main, Help, Settings, Themes, Confirm, Mismatch }
 struct App<'a> {
     file: Option<&'a str>, tasks: Vec<Task>, config: Config, selected: usize, panel: Panel, cursors: [usize;3],
     show_completed: bool, highlight_overdue: bool, sort: Sort, search: String, filter: Option<Filter>,
-    pending_search: Option<(Instant, String)>, logo_started: Option<Instant>,
+    pending_search: Option<(Instant, String)>,
     input: Option<Input>, screen: Screen, menu: usize, theme_index: usize, pending_mode: String,
     mismatch: String, mismatch_index: usize, history: Vec<Vec<Task>>, yanked: Option<Task>, log: Vec<String>, quit: bool,
 }
@@ -65,7 +66,7 @@ impl<'a> App<'a> {
         let mismatch = match (has_letter, has_number) { (true,true)=>"mixed",(true,false) if config.priority_mode != "letter"=>"letter",(false,true) if config.priority_mode != "number"=>"number",_=>"" }.to_string();
         let theme_index = THEMES.iter().position(|t| *t == config.theme).unwrap_or(0);
         let screen = if mismatch.is_empty() { Screen::Main } else { Screen::Mismatch };
-        Ok(Self { file, tasks, config, selected:0, panel:Panel::Tasks, cursors:[0;3], show_completed:false, highlight_overdue:false, sort:Sort::Priority, search:String::new(), filter:None, input:None, pending_search:None, logo_started:(screen==Screen::Main).then(Instant::now), screen, menu:0, theme_index, pending_mode:String::new(), mismatch, mismatch_index:0, history:Vec::new(), yanked:None, log:Vec::new(), quit:false })
+        Ok(Self { file, tasks, config, selected:0, panel:Panel::Tasks, cursors:[0;3], show_completed:false, highlight_overdue:false, sort:Sort::Priority, search:String::new(), filter:None, input:None, pending_search:None, screen, menu:0, theme_index, pending_mode:String::new(), mismatch, mismatch_index:0, history:Vec::new(), yanked:None, log:Vec::new(), quit:false })
     }
     fn priorities(&self) -> Vec<String> { let range = if self.config.priority_mode == "number" { b'0'..=b'9' } else { b'A'..=b'Z' }; range.map(|b| (b as char).to_string()).collect() }
     fn tags(&self, panel: Panel) -> Vec<String> { self.tasks.iter().flat_map(|t| if panel == Panel::Projects { &t.projects } else { &t.contexts }).cloned().collect::<BTreeSet<_>>().into_iter().collect() }
@@ -158,6 +159,7 @@ impl<'a> App<'a> {
         if self.input.is_some() {return self.handle_input(key);}
         if self.screen!=Screen::Main {return self.handle_screen(key.code);}
         match key.code {
+            KeyCode::Char('q') if key.modifiers.is_empty()=>self.quit=true,
             KeyCode::Char(':')=>self.open(InputMode::Command,String::new()),
             KeyCode::Esc=>{if self.panel!=Panel::Tasks {self.panel=Panel::Tasks;self.cursors[0]=0;} else if self.filter.is_some() {self.filter=None;self.selected=0;}},
             KeyCode::Tab=>{self.panel=match self.panel {Panel::Tasks=>Panel::Priorities,Panel::Priorities=>Panel::Projects,Panel::Projects=>Panel::Contexts,Panel::Contexts=>Panel::Tasks};self.cursors[0]=0;},
@@ -183,152 +185,161 @@ impl<'a> App<'a> {
 }
 
 fn block<'a>(title: &'a str, focused: bool, c: Palette) -> Block<'a> {
-    Block::default().borders(Borders::ALL).title(title).border_style(Style::default().fg(if focused { c.highlight } else { c.border }))
+    let title_style = Style::default().fg(if focused { c.highlight } else { c.dim })
+        .add_modifier(if focused { Modifier::BOLD } else { Modifier::empty() });
+    Block::default().borders(Borders::ALL)
+        .title(Line::styled(format!(" {title} "), title_style))
+        .border_style(Style::default().fg(if focused { c.highlight } else { c.border }))
 }
-fn task_lines(task: &Task, width: u16, c: Palette, selected: bool, highlight_overdue: bool) -> Vec<Line<'static>> {
-    let today = today();
-    let due = task.metadata.get("due");
-    let overdue = !task.completed && due.is_some_and(|d| d.as_str() < today.as_str());
-    let due_today = !task.completed && due.is_some_and(|d| d == &today);
-    let bg = if selected { c.selection } else if highlight_overdue && (overdue || due_today) { c.overdue } else { c.background };
-    let style = Style::default().bg(bg);
-    let mut description = task.text.clone();
-    for project in &task.projects {
-        if let Ok(re)=regex::Regex::new(&format!(r"\+{project}(?-u:\b)")) { description=re.replace_all(&description, "").into_owned(); }
+
+fn draw_tasks(frame: &mut Frame, area: Rect, app: &App<'_>, c: Palette) {
+    let indices = app.indices();
+    let mut title = format!("Tasks ({})", indices.len());
+    if !app.search.is_empty() {
+        title.push_str(&format!(" /{}", app.search));
+    } else if let Some(filter) = &app.filter {
+        let label = match filter {
+            Filter::Priority(value) => value.clone(),
+            Filter::Project(value) => format!("+{value}"),
+            Filter::Context(value) => format!("@{value}"),
+        };
+        title.push_str(&format!(" [{label}]"));
     }
-    for context in &task.contexts {
-        if let Ok(re)=regex::Regex::new(&format!(r"@{context}(?-u:\b)")) { description=re.replace_all(&description, "").into_owned(); }
+    let panel = block(&title, app.panel == Panel::Tasks, c);
+    let inner = panel.inner(area);
+    frame.render_widget(panel, area);
+    if indices.is_empty() {
+        frame.render_widget(Paragraph::new("No tasks. Press n to add one.").style(Style::default().fg(c.dim)), inner);
+        return;
     }
-    for key in task.metadata.keys() {
-        if let Ok(re)=regex::Regex::new(&format!(r"{key}:\S+")) { description=re.replace_all(&description, "").into_owned(); }
-    }
-    let description=description.split_whitespace().collect::<Vec<_>>().join(" ");
-    let projects = task.projects.iter().map(|p|format!("+{p}")).collect::<Vec<_>>().join(" ");
-    let contexts = task.contexts.iter().map(|p|format!("@{p}")).collect::<Vec<_>>().join(" ");
-    let mut metadata: Vec<_> = task.metadata.iter().filter(|(k,_)| *k != "due").map(|(k,v)| format!("{k}:{v}")).collect();
-    metadata.sort();
-    let other = metadata.join(" ");
-    let text_width = (width as usize).saturating_sub(85).max(10);
-    fn wrap(text: &str, width: usize) -> Vec<String> {
-        let mut result=Vec::new(); let mut line=String::new();
-        for word in text.split_whitespace() {
-            if !line.is_empty() && line.chars().count()+1+word.chars().count()>width {result.push(std::mem::take(&mut line));}
-            if !line.is_empty() {line.push(' ');} line.push_str(word);
-        }
-        if !line.is_empty() {result.push(line);} if result.is_empty() {result.push(String::new());} result
-    }
-    let descriptions=wrap(&description,text_width); let projects=wrap(&projects,15); let contexts=wrap(&contexts,12); let metadata=wrap(&other,19);
-    let count=descriptions.len().max(projects.len()).max(contexts.len()).max(metadata.len());
-    (0..count).map(|i| {
-        let mut spans=Vec::new();
-        if i==0 {
-            spans.push(Span::styled(if task.completed {"✓ "} else {"○ "},style.fg(if task.completed {c.success} else {c.text})));
-            spans.push(Span::styled(format!("{:<4}",task.priority.as_ref().map_or(String::new(),|p|format!("({p})"))),style.fg(priority_color(task.priority.as_deref(),c))));
-            spans.push(Span::styled(format!("{:<11}",task.creation_date.as_deref().unwrap_or("")),style.fg(c.date)));
-        } else {spans.push(Span::styled(" ".repeat(17),style));}
-        let column = |v: &Vec<String>, n: usize| { let s=v.get(i).map_or("",String::as_str); let clipped:String=s.chars().take(n).collect(); format!("{clipped:<n$}") };
-        spans.push(Span::styled(column(&descriptions,text_width),style.fg(if task.completed {c.muted} else {c.text})));
-        spans.push(Span::styled(column(&projects,16),style.fg(c.project)));
-        spans.push(Span::styled(column(&contexts,13),style.fg(c.context)));
-        spans.push(Span::styled(format!("{:<15}",if i==0 {due.map_or(String::new(),|d|format!("due:{d}"))} else {String::new()}),style.fg(if overdue {c.overdue} else if due_today {c.highlight} else {c.date})));
-        spans.push(Span::styled(column(&metadata,20),style.fg(c.muted)));
-        Line::from(spans).style(style)
-    }).collect()
+    let height = usize::from(inner.height);
+    let start = app.selected.saturating_sub(height.saturating_sub(1))
+        .min(indices.len().saturating_sub(height));
+    let rows: Vec<_> = indices.iter().enumerate().skip(start).take(height).map(|(index, &i)| {
+        let task = &app.tasks[i];
+        let selected = app.panel == Panel::Tasks && index == app.selected;
+        let style = Style::default().add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() });
+        let due = task.metadata.get("due");
+        let overdue = !task.completed && due.is_some_and(|d| d.as_str() <= today().as_str());
+        let color = if app.highlight_overdue && overdue { c.overdue } else if task.completed { c.muted } else { c.text };
+        let priority = task.priority.as_deref().map_or(String::new(), |p| format!("({p}) "));
+        ListItem::new(Line::from(vec![
+            Span::styled(if selected { "> " } else { "  " }, style.fg(c.highlight)),
+            Span::styled(if task.completed { "✓ " } else { "○ " }, style.fg(if task.completed { c.success } else { c.dim })),
+            Span::styled(priority, style.fg(priority_color(task.priority.as_deref(), c))),
+            Span::styled(task.creation_date.as_deref().map_or(String::new(), |date| format!("{date} ")), style.fg(c.date)),
+            Span::styled(task.text.clone(), style.fg(color)),
+        ]))
+    }).collect();
+    frame.render_widget(List::new(rows), inner);
 }
+
 fn draw_tags(frame: &mut Frame, area: Rect, app: &App<'_>, panel: Panel, c: Palette) {
-    let focused=app.panel==panel;
-    let cursor=if panel==Panel::Projects {app.cursors[1]} else {app.cursors[2]};
-    let tags=app.tags(panel); let visible: usize=5;
-    let offset=cursor.saturating_sub(visible.saturating_sub(1));
-    let color=if panel==Panel::Projects {c.project} else {c.context};
-    let prefix=if panel==Panel::Projects {'+'} else {'@'};
-    let mut lines=vec![Line::styled(panel.name(),Style::default().fg(c.context))];
-    if tags.is_empty() {lines.push(Line::styled(format!("No {}",panel.name().to_lowercase()),Style::default().fg(c.muted)));}
-    for (i,tag) in tags.iter().enumerate().skip(offset).take(visible) {
-        let selected=focused && i==cursor;
-        let text: String=format!("{}{prefix}{tag}",if selected {"> "} else {"  "}).chars().take(18).collect();
-        lines.push(Line::styled(format!("{text:<18}"),Style::default().fg(if selected {c.highlight} else {color}).bg(if selected {c.selection} else {c.background})));
-    }
-    frame.render_widget(Paragraph::new(lines).block(block("",focused,c).padding(Padding::horizontal(1))),area);
+    let focused = app.panel == panel;
+    let cursor = if panel == Panel::Projects { app.cursors[1] } else { app.cursors[2] };
+    let tags = app.tags(panel);
+    let panel_block = block(panel.name(), focused, c);
+    let inner = panel_block.inner(area);
+    frame.render_widget(panel_block, area);
+    let height = usize::from(inner.height);
+    let start = cursor.saturating_sub(height.saturating_sub(1));
+    let prefix = if panel == Panel::Projects { '+' } else { '@' };
+    let color = if panel == Panel::Projects { c.project } else { c.context };
+    let lines: Vec<_> = tags.iter().enumerate().skip(start).take(height).map(|(i, tag)| {
+        let selected = focused && i == cursor;
+        Line::styled(format!("{}{prefix}{tag}", if selected { "> " } else { "  " }),
+            Style::default().fg(if selected { c.highlight } else { color })
+                .add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }))
+    }).collect();
+    frame.render_widget(Paragraph::new(lines), inner);
 }
-fn draw_chart(frame: &mut Frame, area: Rect, app: &App<'_>, c: Palette) {
-    let priorities=app.priorities();
-    let counts:Vec<usize>=priorities.iter().map(|p|app.tasks.iter().filter(|t|!t.completed && t.priority.as_ref()==Some(p)).count()).collect();
-    let max=*counts.iter().max().unwrap_or(&1); let max=max.max(1);
-    let mut lines=vec![Line::styled("Priority",Style::default().fg(c.context))];
-    let bars=[' ','⣀','⣤','⣶','⣿'];
-    for row in (0..5).rev() {
-        let mut spans=Vec::new();
-        for (i,p) in priorities.iter().enumerate() {
-            let dots=(counts[i]*20+max/2)/max;
-            let height=dots.saturating_sub(row*4).min(4);
-            let color=if app.panel==Panel::Priorities && i==app.cursors[0] {c.highlight} else {priority_color(Some(p),c)};
-            spans.push(Span::styled(format!("{} ",bars[height]),Style::default().fg(color)));
-        }
-        lines.push(Line::from(spans));
-    }
-    lines.push(Line::from(priorities.iter().enumerate().map(|(i,p)| Span::styled(format!("{p} "),Style::default().fg(if app.panel==Panel::Priorities && i==app.cursors[0] {c.highlight} else {priority_color(Some(p),c)}))).collect::<Vec<_>>()));
-    if app.panel==Panel::Priorities {lines.push(Line::styled(format!("{}▲","  ".repeat(app.cursors[0])),Style::default().fg(c.highlight)));}
-    frame.render_widget(Paragraph::new(lines).block(block("",app.panel==Panel::Priorities,c).padding(Padding::horizontal(1))),area);
+
+fn draw_priorities(frame: &mut Frame, area: Rect, app: &App<'_>, c: Palette) {
+    let focused = app.panel == Panel::Priorities;
+    let panel = block("Priorities", focused, c);
+    let inner = panel.inner(area);
+    frame.render_widget(panel, area);
+    let priorities = app.priorities();
+    let height = usize::from(inner.height);
+    let start = app.cursors[0].saturating_sub(height.saturating_sub(1));
+    let lines: Vec<_> = priorities.iter().enumerate().skip(start).take(height).map(|(i, p)| {
+        let count = app.tasks.iter().filter(|t| !t.completed && t.priority.as_ref() == Some(p)).count();
+        let selected = focused && i == app.cursors[0];
+        Line::styled(format!("{}({p})  {count}", if selected { "> " } else { "  " }),
+            Style::default().fg(if selected { c.highlight } else { priority_color(Some(p), c) })
+                .add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }))
+    }).collect();
+    frame.render_widget(Paragraph::new(lines), inner);
 }
+
 fn draw_main(frame: &mut Frame, app: &App<'_>, c: Palette) {
-    let area=frame.area();
-    frame.render_widget(Block::default().style(Style::default().fg(c.text).bg(c.background)),area);
-    let bottom=if app.input.is_some() {6} else {3};
-    let [header,panels,tasks,footer]=Layout::vertical([Constraint::Length(5),Constraint::Length(10),Constraint::Min(0),Constraint::Length(bottom)]).areas(area);
-    let now=today(); let active=app.tasks.iter().filter(|t|!t.completed).count();
-    let due=app.tasks.iter().filter(|t|!t.completed && t.metadata.get("due").is_some_and(|d|d<=&now)).count();
-    let done=app.tasks.iter().filter(|t|t.completed && t.completion_date.as_deref()==Some(now.as_str())).count();
-    let stats_width=[format!("> DUE/OVERDUE: {due}").len(),format!("> DONE TODAY: {done}").len(),format!("> ACTIVE: {active}/{}",app.tasks.len()).len()].into_iter().max().unwrap_or(0)+5;
-    let logo_width=30.min(area.width);
-    let title_width=area.width.saturating_sub(30).saturating_sub(stats_width as u16);
-    let stats_x=area.x.saturating_add(logo_width).saturating_add(title_width);
-    let logo=Rect::new(area.x,header.y,logo_width,header.height);
-    let title=Rect::new(area.x.saturating_add(logo_width),header.y,title_width,header.height);
-    let stats=Rect::new(stats_x,header.y,(stats_width as u16).min(area.right().saturating_sub(stats_x)),header.height);
-    let logo_lines=["┬  ┌─┐┌─┐┬ ┬┌┬┐┌─┐┌┬┐┌─┐","│  ├─┤┌─┘└┬┘ │ │ │ │││ │","┴─┘┴ ┴└─┘ ┴  ┴ └─┘─┴┘└─┘"];
-    let step=app.logo_started.map_or(0,|t| (t.elapsed().as_millis().min(1999)/150) as usize);
-    let colors=[c.highlight,c.project,c.context,c.success,c.overdue];
-    let logo_width=logo_lines[0].chars().count();
-    let logo_text:Vec<Line<'static>>=logo_lines.iter().map(|line| Line::from(line.chars().enumerate().map(|(i,ch)| {
-        let offset=(i+step)%logo_width;
-        Span::styled(ch.to_string(),Style::default().fg(colors[((offset*colors.len()/logo_width)+step)%colors.len()]))
-    }).collect::<Vec<_>>())).collect();
-    frame.render_widget(Paragraph::new(logo_text).block(block("",false,c).padding(Padding::horizontal(1))),logo);
-    let indices=app.indices();
-    let mut title_text=format!(" Todo.txt ({} tasks) ",indices.len());
-    if !app.search.is_empty() {title_text.push_str(&format!("[Search: \"{}\"]",app.search));}
-    else if let Some(filter)=&app.filter {let label=match filter {Filter::Priority(v)=>v.clone(),Filter::Project(v)=>format!("+{v}"),Filter::Context(v)=>format!("@{v}")}; title_text.push_str(&format!("[Filter: {label}]"));}
-    frame.render_widget(Paragraph::new(title_text).style(Style::default().fg(c.highlight)).block(block("",false,c).padding(Padding::horizontal(1))),title);
-    let lines=vec![Line::styled(format!("  DUE/OVERDUE: {due}"),Style::default().fg(c.overdue)),Line::styled(format!("  DONE TODAY: {done}"),Style::default().fg(c.success)),Line::styled(format!("  ACTIVE: {active}/{}",app.tasks.len()),Style::default().fg(c.dim))];
-    frame.render_widget(Paragraph::new(lines).block(block("",false,c).padding(Padding::horizontal(1))),stats);
-    let chart_width=if app.config.priority_mode=="number" {24} else {56};
-    let spare=panels.width.saturating_sub(chart_width+39);
-    let project_width=spare.div_ceil(2);
-    let context_width=spare-project_width;
-    let region=|offset:u16,width:u16| {let x=panels.x.saturating_add(offset).min(panels.right()); Rect::new(x,panels.y,width.min(panels.right().saturating_sub(x)),panels.height)};
-    let chart=region(0,chart_width);
-    let projects=region(chart_width,project_width);
-    let contexts=region(chart_width.saturating_add(project_width),context_width);
-    let history=region(chart_width.saturating_add(project_width).saturating_add(context_width),39);
-    draw_chart(frame,chart,app,c);draw_tags(frame,projects,app,Panel::Projects,c);draw_tags(frame,contexts,app,Panel::Contexts,c);
-    let mut history_lines=vec![Line::styled("History",Style::default().fg(c.context))];
-    if app.log.is_empty() {history_lines.push(Line::styled("No commands yet",Style::default().fg(c.muted)));} else {history_lines.extend(app.log.iter().rev().take(6).map(|s|Line::styled(s.clone(),Style::default().fg(c.muted))));}
-    frame.render_widget(Paragraph::new(history_lines).block(block("",false,c).padding(Padding::horizontal(1))),history);
-    let tasks=tasks.inner(ratatui::layout::Margin {horizontal:2,vertical:2});
-    if indices.is_empty() {frame.render_widget(Paragraph::new("No tasks found. Press 'n' to add a task.").style(Style::default().fg(c.muted)),tasks.inner(ratatui::layout::Margin {horizontal:1,vertical:1}));}
-    else {
-        let items: Vec<_>=indices.iter().enumerate().map(|(n,&i)|ListItem::new(task_lines(&app.tasks[i],area.width,c,app.panel==Panel::Tasks && n==app.selected,app.highlight_overdue))).collect();
-        frame.render_widget(List::new(items),tasks);
+    let area = frame.area();
+    if area.width < 30 || area.height < 8 {
+        frame.render_widget(Paragraph::new("Terminal too small (minimum 30x8). Ctrl+C to quit."), area);
+        return;
     }
-    if let Some(input)=&app.input {
-        let prompt=match input.mode {InputMode::New=>"New task:",InputMode::Edit=>"Edit task:",InputMode::Search=>"Search:",InputMode::Due=>"Due date (YYYY-MM-DD):",InputMode::Command=>":"};
-        let lines=vec![Line::from(vec![Span::styled(format!("{prompt} "),Style::default().fg(c.highlight)),Span::styled(input.value[..input.cursor].to_string(),Style::default().fg(c.text)),Span::styled("█",Style::default().fg(c.highlight)),Span::styled(input.value[input.cursor..].to_string(),Style::default().fg(c.text))]),Line::styled("Enter to save, ESC to cancel",Style::default().fg(c.muted))];
-        frame.render_widget(Paragraph::new(lines).block(block("",true,c).padding(Padding::uniform(1))),footer);
+    let footer_height = if app.input.as_ref().is_some_and(|input| input.mode != InputMode::Command) { 3 } else { 1 };
+    let [body, footer] = Layout::vertical([Constraint::Min(0), Constraint::Length(footer_height)]).areas(area);
+    if body.width < 70 {
+        match app.panel {
+            Panel::Tasks => draw_tasks(frame, body, app, c),
+            Panel::Priorities => draw_priorities(frame, body, app, c),
+            panel => draw_tags(frame, body, app, panel, c),
+        }
     } else {
-        let priority=if app.config.priority_mode=="letter" {"Shift+A-Z"} else {"0-9"};
-        let footer_text=format!("Panel: {} | Sort: {} | ? Help | TAB Panels | {priority} Pri | n New | :w Save | :q Quit",app.panel.name(),app.sort.name());
-        frame.render_widget(Paragraph::new(footer_text).style(Style::default().fg(c.dim)).block(block("",false,c).padding(Padding::horizontal(1))),footer);
+        let [sidebar, main] = Layout::horizontal([Constraint::Length(26), Constraint::Min(0)]).areas(body);
+        let [priorities, projects, contexts] = Layout::vertical([
+            Constraint::Percentage(34), Constraint::Percentage(33), Constraint::Percentage(33),
+        ]).areas(sidebar);
+        draw_priorities(frame, priorities, app, c);
+        draw_tags(frame, projects, app, Panel::Projects, c);
+        draw_tags(frame, contexts, app, Panel::Contexts, c);
+        let history_height = if main.height >= 15 { 5 } else { 0 };
+        let [tasks, history] = Layout::vertical([Constraint::Min(0), Constraint::Length(history_height)]).areas(main);
+        draw_tasks(frame, tasks, app, c);
+        if history_height > 0 {
+            let panel = block("History", false, c);
+            let inner = panel.inner(history);
+            frame.render_widget(panel, history);
+            let start = app.log.len().saturating_sub(usize::from(inner.height));
+            let lines: Vec<_> = app.log.iter().skip(start).map(|s| Line::styled(s.clone(), Style::default().fg(c.dim))).collect();
+            frame.render_widget(Paragraph::new(lines), inner);
+        }
+    }
+    let hints = if area.width < 70 {
+        format!("{} | Tab panels | / search | q quit | ? help", app.panel.name())
+    } else {
+        format!("{} | {} | Tab panels | j/k move | n new | / search | q quit | ? help", app.panel.name(), app.sort.name())
+    };
+    frame.render_widget(Paragraph::new(hints).style(Style::default().fg(c.dim)), footer);
+    if let Some(input) = &app.input {
+        if input.mode == InputMode::Command {
+            let width = area.width.saturating_sub(2).min(60);
+            let popup = Rect::new(area.x + (area.width - width) / 2, area.y + 3.min(area.height - 4), width, 3);
+            let border = Block::default().borders(Borders::ALL)
+                .border_type(ratatui::widgets::BorderType::Rounded)
+                .border_style(Style::default().fg(c.highlight));
+            let inner = border.inner(popup);
+            let cursor = input.value[..input.cursor].cell_width().saturating_add(1);
+            let scroll = cursor.saturating_sub(inner.width.saturating_sub(1));
+            let line = Line::from(vec![
+                Span::styled(":", Style::default().fg(c.highlight)),
+                Span::styled(input.value.as_str(), Style::default().fg(c.text)),
+            ]);
+            frame.render_widget(Clear, popup);
+            frame.render_widget(border, popup);
+            frame.render_widget(Paragraph::new(line).scroll((0, scroll)), inner);
+            frame.set_cursor_position((inner.x + cursor - scroll, inner.y));
+            return;
+        }
+        let prompt = match input.mode { InputMode::New => "New task", InputMode::Edit => "Edit task", InputMode::Search => "Search", InputMode::Due => "Due date (YYYY-MM-DD)", InputMode::Command => ":" };
+        let line = Line::from(vec![
+            Span::styled(format!("{prompt} "), Style::default().fg(c.highlight)),
+            Span::styled(input.value[..input.cursor].to_string(), Style::default().fg(c.text)),
+            Span::styled("█", Style::default().fg(c.highlight)),
+            Span::styled(input.value[input.cursor..].to_string(), Style::default().fg(c.text)),
+        ]);
+        frame.render_widget(Paragraph::new(line).block(block("Input", true, c)), footer);
     }
 }
 fn draw_screen(frame: &mut Frame, app: &App<'_>, c: Palette) {
@@ -338,7 +349,7 @@ fn draw_screen(frame: &mut Frame, app: &App<'_>, c: Palette) {
     let heading=|s: String| Line::styled(s,Style::default().fg(c.highlight).add_modifier(Modifier::BOLD));
     match app.screen {
         Screen::Help=>{
-            for s in ["Keyboard Shortcuts","","Navigation:","  j/k, Up/Down    Move up/down in list","  TAB             Cycle through panels","  g, G            Go to top/bottom","","Task Actions:","  space           Toggle task completion","  Enter, e, i     Edit task text","  Shift+A-Z / 0-9 Set priority","  n, a            Add new task","  y / p           Yank / Paste task","  x               Delete task","","View:","  v               Toggle completed tasks","  /               Search tasks","  s               Cycle sort mode","  u               Undo last action","","Commands:","  :q :quit        Quit","  :w :write       Save file","  :wq :x          Save and quit","  :set            Open settings","  :help           Show this help","","Press any key to close..."] {
+            for s in ["Keyboard Shortcuts","","Navigation:","  j/k, Up/Down    Move up/down in list","  TAB             Cycle through panels","  g, G            Go to top/bottom","  q / :q          Quit","","Task Actions:","  space           Toggle task completion","  Enter, e, i     Edit task text","  Shift+A-Z / 0-9 Set priority","  n, a            Add new task","  y / p           Yank / Paste task","  x               Delete task","","View:","  v               Toggle completed tasks","  /               Search tasks","  s               Cycle sort mode","  u               Undo last action","","Commands:","  :w :write       Save file","  :wq :x          Save and quit","  :set            Open settings","  :help           Show this help","","Press any key to close..."] {
                 let style=if s=="Keyboard Shortcuts" {Style::default().fg(c.highlight).add_modifier(Modifier::BOLD)} else if matches!(s,"Navigation:"|"Task Actions:"|"View:"|"Commands:") {Style::default().fg(c.project).add_modifier(Modifier::BOLD)} else if s=="Press any key to close..." {Style::default().fg(c.muted)} else {Style::default().fg(c.text)};
                 lines.push(Line::styled(s,style));
             }
@@ -348,7 +359,7 @@ fn draw_screen(frame: &mut Frame, app: &App<'_>, c: Palette) {
             lines.push(heading("Settings".into()));lines.push(Line::raw(""));
             let p=if app.config.priority_mode=="letter" {"Letter (A-Z)"} else {"Number (0-9)"};
             for (i,s) in [format!("Priority Mode: {p}"),format!("Theme: {}",THEMES.iter().position(|n|*n==app.config.theme).map_or(app.config.theme.as_str(),|i|THEME_NAMES[i]))].into_iter().enumerate() {
-                lines.push(Line::styled(format!("{}{}",if i==app.menu {"> "} else {"  "},s),Style::default().fg(if i==app.menu {c.highlight} else {c.text}).bg(if i==app.menu {c.selection} else {c.background})));
+                lines.push(Line::styled(format!("{}{}",if i==app.menu {"> "} else {"  "},s),Style::default().fg(if i==app.menu {c.highlight} else {c.text}).add_modifier(if i==app.menu {Modifier::BOLD} else {Modifier::empty()})));
             }
             lines.push(Line::raw(""));lines.push(Line::styled("↑/↓ Navigate • Enter Select • ESC/q Close",Style::default().fg(c.muted)));
         },
@@ -357,7 +368,7 @@ fn draw_screen(frame: &mut Frame, app: &App<'_>, c: Palette) {
             for (i,name) in THEMES.iter().enumerate() {
                 let p=palette(name);let selected=i==app.theme_index;let mut spans=vec![Span::styled(format!("{}{:<14}",if selected {"> "} else {"  "},THEME_NAMES[i]),Style::default().fg(if selected {c.highlight} else {c.text}))];
                 for (j,color) in [p.high,p.medium,p.low,p.success,p.highlight,p.project,p.context,p.date,p.text,p.border].into_iter().enumerate() {if matches!(j,3|5|8) {spans.push(Span::raw(" "));} spans.push(Span::styled("  ",Style::default().bg(color)));}
-                lines.push(Line::from(spans).style(Style::default().bg(if selected {c.selection} else {c.background})));
+                lines.push(Line::from(spans).style(Style::default().add_modifier(if selected {Modifier::BOLD} else {Modifier::empty()})));
             }
             lines.push(Line::raw(""));lines.push(Line::styled("↑/↓ Navigate • Enter Select • ESC Back",Style::default().fg(c.muted)));
         },
@@ -399,24 +410,13 @@ pub fn run(file: Option<&str>) -> Result<()> {
             }
             terminal.draw(|frame|draw(frame,&app))?;
             if app.quit {break;}
-            let mut timeout=app.pending_search.as_ref().map(|(deadline,_)| deadline.saturating_duration_since(Instant::now()));
-            if let Some(start)=app.logo_started {
-                let elapsed=start.elapsed();
-                if elapsed<Duration::from_millis(1950) {
-                    let next=Duration::from_millis(((elapsed.as_millis()/150+1)*150) as u64);
-                    let remaining=next.saturating_sub(elapsed);
-                    timeout=Some(timeout.map_or(remaining,|t|t.min(remaining)));
-                }
-            }
+            let timeout=app.pending_search.as_ref().map(|(deadline,_)| deadline.saturating_duration_since(Instant::now()));
             let ready=signals.poll(timeout)?;
             if signals.terminated() { break; }
             if ready {
                 let event=event::read()?;
                 if let Event::Key(key)=event {
-                    let was_main=app.screen==Screen::Main;
                     app.key(key)?;
-                    if was_main && app.screen!=Screen::Main {app.logo_started=None;}
-                    else if !was_main && app.screen==Screen::Main {app.logo_started=Some(Instant::now());}
                 }
             }
         }

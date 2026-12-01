@@ -8,7 +8,7 @@ A fast, vim-centric TUI for managing todo.txt files.
 
 ## Features
 
-- **Vim-style Keybindings** - Navigate with `j/k`, `g/G`, and use `:` commands like `:w`, `:q`, `:wq`
+- **Vim-style Keybindings** - Navigate with `j/k`, `g/G`, and use `q` to quit or `:w` / `:wq` to save
 - **Full todo.txt Support** - Compliant with the [todo.txt format specification](https://github.com/todotxt/todo.txt)
 - **Multi-Panel Interface** - Priority chart, projects, contexts, and command history panels
 - **8 Built-in Themes** - Catppuccin, Dracula, Nord, Gruvbox, Tokyo Night, Solarized, One Dark, Monokai
@@ -56,6 +56,7 @@ lazytodo -f todo.txt tui        # Use specific file
 | `G` | Go to bottom |
 | `TAB` | Cycle panels (Tasks → Priorities → Projects → Contexts) |
 | `ESC` | Return to tasks / Clear filter |
+| `q` | Quit |
 
 #### Task Actions
 | Key | Action |
