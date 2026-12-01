@@ -4,6 +4,7 @@ node_modules/
 # Build outputs
 todo
 lazytodo
+target/
 *.exe
 
 # Environment

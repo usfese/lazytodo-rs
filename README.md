@@ -1,8 +1,8 @@
-# lazytodo
+# lazytodo-rs
 
-![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/subsy/lazytodo?utm_source=oss&utm_medium=github&utm_campaign=subsy%2Flazytodo&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)
+Rust rewrite of [subsy/lazytodo](https://github.com/subsy/lazytodo).
 
-A fast, beautiful, vim-centric TUI for managing todo.txt files. Built with TypeScript, OpenTUI, and Bun.
+A fast, vim-centric TUI for managing todo.txt files.
 
 ![lazytodo screenshot](assets/lazytodo.png)
 
@@ -22,24 +22,18 @@ A fast, beautiful, vim-centric TUI for managing todo.txt files. Built with TypeS
 ### From Source
 
 ```bash
-# Install Bun
-curl -fsSL https://bun.sh/install | bash
+git clone https://github.com/usfese/lazytodo-rs.git
+cd lazytodo-rs
+cargo build --release
 
-# Clone and build
-git clone <repository-url>
-cd lazytodo
-bun install
-bun run build
-
-# Move to PATH
-sudo mv lazytodo /usr/local/bin/
+# Binary: target/release/lazytodo
 ```
 
 ### Development
 
 ```bash
-bun run dev        # Run without building
-bun test           # Run tests
+cargo run -- tui     # Run without installing
+cargo test           # Run tests
 ```
 
 ## Usage
@@ -192,11 +186,9 @@ x 2025-12-11 (A) 2025-12-10 Completed task +Project @context
 
 ## Tech Stack
 
-- **Runtime:** [Bun](https://bun.sh)
-- **Language:** TypeScript
-- **TUI Framework:** [@opentui/react](https://github.com/anthropics/opentui)
-- **State Management:** Zustand
-- **CLI:** Commander.js
+- **Language:** Rust
+- **TUI:** Ratatui and Crossterm
+- **CLI:** clap
 
 ## License
 
